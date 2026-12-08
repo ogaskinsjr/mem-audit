@@ -16,7 +16,7 @@ function load(root) {
   const abs = path.resolve(root);
   const file = path.join(LABELS_DIR, `${path.basename(abs)}.json`);
   const labels = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")).labels : [];
-  const { entries } = runAudit({ root, ignore: [path.join(abs, "mem-audit")] });
+  const { entries } = runAudit({ root, siblings: true, ignore: [path.join(abs, "mem-audit")] });
   const byKey = new Map(entries.map((e) => [`${e.label}\u0000${textSha(e.text)}`, e]));
   return { labels, entries, find: (l) => byKey.get(`${l.label}\u0000${l.text_sha}`) };
 }

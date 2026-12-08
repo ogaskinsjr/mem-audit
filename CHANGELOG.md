@@ -2,6 +2,31 @@
 
 All notable changes to mem-audit are listed here. Versions follow [Semantic Versioning](https://semver.org).
 
+## [1.2.0] - Unreleased
+
+### Changed
+
+- **Breaking:** repos next to the audited one are no longer searched unless you pass `--cross-check`. Folders that sit side by side (for example client projects) aren't read without asking. Without the flag, a name that's only in a neighbouring repo is `stale` again rather than `misplaced`. `--no-siblings` is still accepted but now does nothing. `runAudit()` defaults to `siblings: false`.
+
+### Added
+
+- `--cross-check`: also search the git repos next to the audited one for names it lacks, and report matches as `misplaced`.
+
+- Library API for callers that already hold memory text (an agent, a hook, a server):
+  - `auditNotes(notes, { roots })` audits a list of `{ text, label?, scope? }` notes against the given repo checkouts.
+  - Every entry it returns carries a `destination` (`docusor`, `rationale`, `local`, `secret`, `history` or `review`) and an `action`; `routeEntry()` and `DESTINATIONS` expose the same mapping.
+  - `shareable(entries)` keeps only the entries whose text may leave the machine.
+  - `indexFiles({ name, paths, contents })` indexes a repo with no checkout, from its file list and the text of the files you fetched. Pass it as `auditNotes(notes, { repos: [index] })`. A symbol that isn't in the fetched files is unknown, not stale.
+  - `auditNotes(notes, { localFs: false })` never checks a local path against this machine's disk. Use it on a server.
+  - `memoryPathScope(path)` says whether a path is an agent memory file, and which kind (Copilot repo, user or session memory, Claude auto-memory, `CLAUDE.local.md`, or a committed instruction file).
+  - `extractAnchors(text)` and `maskSecrets(text, secrets)` are exported.
+  - `auditNotes(notes, { reference })` compares notes with what DocuSOR already holds for the repo: `[{ text, kind?, id? }]`, where `kind` is `verified` (default) or `pending`. A note that states the same thing as verified context is `hosted`; one that disagrees with it is `hosted-conflict`, with the verified text as the correction; one that repeats a pending fact is `pending`. All three route to destination `hosted` (nothing to save) and carry the matching reference's `id` as `reference`. When the code shows a value, the code still decides.
+  - `package.json` now has `main`, `exports` and `types`, so `import { auditNotes } from "mem-audit"` works, with TypeScript types.
+
+### Fixed
+
+- A rule about a path that doesn't exist ("never edit src/legacy/handler.ts", "do not modify X") is `stale`. It used to be read as the note saying the path is absent and went to `review`.
+
 ## [1.1.0] - Unreleased
 
 ### Changed

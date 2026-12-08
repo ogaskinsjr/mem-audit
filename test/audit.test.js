@@ -397,7 +397,7 @@ test("a removal is history only when git kept a record of it; every verdict says
   assert.match(entry(r, "prefers terse").reason, /^states a preference/);
 });
 
-test("names the nearby repo a note belongs to; --no-siblings reports it as stale", () => {
+test("names the nearby repo a note belongs to with --cross-check; by default it's stale", () => {
   const fx = fixture();
   const sib = path.join(fx.base, "demo-api");
   fs.mkdirSync(path.join(sib, ".git"), { recursive: true });
@@ -414,7 +414,7 @@ test("names the nearby repo a note belongs to; --no-siblings reports it as stale
     "",
   ].join("\n"));
 
-  const e = entry(audit(fx, { files: [notes] }), "edgeproof.ts holds");
+  const e = entry(audit(fx, { files: [notes], siblings: true }), "edgeproof.ts holds");
   assert.equal(e.verdict, "misplaced");
   assert.equal(e.findings.length, 2);
   for (const f of e.findings) {
@@ -423,7 +423,7 @@ test("names the nearby repo a note belongs to; --no-siblings reports it as stale
     assert.match(f.message, /isn't in demo-app; found in demo-api\. Move this note to that repo's memory\./);
   }
 
-  const r = audit(fx, { files: [notes] });
+  const r = audit(fx, { files: [notes], siblings: true });
   // startServer is only here and as specific as proveEdges: the note is about this repo.
   const uses = entry(r, "reports through");
   assert.equal(uses.verdict, "repo-fact");
@@ -431,9 +431,39 @@ test("names the nearby repo a note belongs to; --no-siblings reports it as stale
   // makePool is in both repos; proveEdges only in demo-api decides.
   assert.equal(entry(r, "feeds `proveEdges()`").verdict, "misplaced");
 
-  const off = entry(audit(fx, { files: [notes], siblings: false }), "edgeproof.ts holds");
+  const off = entry(audit(fx, { files: [notes] }), "edgeproof.ts holds");
   assert.equal(off.verdict, "stale");
   assert.ok(off.findings.some((f) => f.message === "`edgeproof.ts` isn't in demo-app"));
+});
+
+test("CLI: repos next to root are only searched with --cross-check", () => {
+  const fx = fixture();
+  fs.mkdirSync(path.join(fx.base, "demo-api", ".git"), { recursive: true });
+  write(fx.base, "demo-api/src/edgeproof.ts", "export function proveEdges() {}\n");
+  const notes = write(fx.base, "cross.md", "# Api\n- edgeproof.ts holds `proveEdges()`\n");
+  const run = (...a) => JSON.parse(spawnSync(process.execPath, [BIN, fx.repo, "--agent", "committed", "--file", notes, "--no-out", "--json", ...a], { encoding: "utf8" }).stdout);
+  const verdict = (r) => entry(r, "edgeproof.ts holds").verdict;
+
+  assert.equal(verdict(run()), "stale");
+  assert.ok(!JSON.stringify(run()).includes("demo-api"));
+  assert.equal(verdict(run("--no-siblings")), "stale");
+  assert.equal(verdict(run("--cross-check")), "misplaced");
+});
+
+test("a rule not to edit a path that isn't there is stale", () => {
+  const fx = fixture();
+  const notes = write(fx.base, "rules.md", [
+    "# Rules",
+    "- never edit src/legacy/handler.ts",
+    "- Do not modify `src/legacy/router.ts` by hand.",
+    "- Never hand-edit src/legacy/gen.ts; it's generated.",
+    "- `src/legacy/old.ts` is not in the repo tree.",
+    "",
+  ].join("\n"));
+  const r = audit(fx, { files: [notes], agents: [] });
+  for (const needle of ["handler.ts", "router.ts", "gen.ts"]) assert.equal(entry(r, needle).verdict, "stale", needle);
+  // The note itself says it's absent.
+  assert.deepEqual(entry(r, "old.ts").findings, []);
 });
 
 test("each report section carries its own DocuSOR tip; --no-hint hides them", () => {
@@ -620,7 +650,7 @@ test("names this repo lacks are looked up in the repos next to it", () => {
     "- `OLD_SESSION_SECRET` was removed.",
     "",
   ].join("\n"));
-  const r = audit(fx, { files: [notes], agents: [] });
+  const r = audit(fx, { files: [notes], agents: [], siblings: true });
   const found = (needle) => entry(r, needle).findings.map((f) => `${f.type}: ${f.message}`);
 
   assert.deepEqual(found("Cross-subdomain"), ["misplaced: `SESSION_COOKIE_DOMAIN` isn't in demo-app; found in demo-api. Move this note to that repo's memory."]);
@@ -634,7 +664,7 @@ test("names this repo lacks are looked up in the repos next to it", () => {
   // The note itself says it is gone, so finding it next door proves nothing.
   assert.deepEqual(found("was removed"), []);
 
-  const alone = audit(fx, { files: [notes], agents: [], siblings: false });
+  const alone = audit(fx, { files: [notes], agents: [] });
   assert.equal(entry(alone, "Cross-subdomain").verdict, "review");
 });
 
@@ -652,7 +682,7 @@ test("a note that names a directory of this repo is about this repo, whatever el
     "- Read validated_sha_column next to the files in mem-audit/ here.",
     "",
   ].join("\n"));
-  const r = audit(fx, { files: [notes], agents: [] });
+  const r = audit(fx, { files: [notes], agents: [], siblings: true });
   const moved = ["misplaced: `validated_sha_column` isn't in demo-app; found in demo-api. Move this note to that repo's memory."];
   const found = (needle) => entry(r, needle).findings.map((f) => `${f.type}: ${f.message}`);
 
@@ -831,7 +861,7 @@ test("CLI: --help lists every option; --help <option> describes it", () => {
   const run = (...a) => spawnSync(process.execPath, [BIN, ...a], { encoding: "utf8" });
   const all = run("--help");
   assert.equal(all.status, 0);
-  for (const flag of ["--agent", "--file", "--related", "--no-siblings", "--exclude", "--no-repo", "--json", "--out", "--no-out", "--verbose", "--fail-on", "--list", "--no-hint", "--vscode-user-dir", "--claude-home", "--version"]) {
+  for (const flag of ["--agent", "--file", "--related", "--cross-check", "--exclude", "--no-repo", "--json", "--out", "--no-out", "--verbose", "--fail-on", "--list", "--no-hint", "--vscode-user-dir", "--claude-home", "--version"]) {
     assert.ok(all.stdout.includes(flag), `--help is missing ${flag}`);
   }
 

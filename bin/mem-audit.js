@@ -35,7 +35,7 @@ function handleHelp(argv) {
 
 function parseArgs(argv) {
   handleHelp(argv);
-  const o = { root: ".", related: [], files: [], exclude: [], agents: SOURCES, json: false, verbose: false, failOn: [], list: false, hint: true, noRepo: false, siblings: true, out: undefined, vscodeUserDirs: undefined, claudeHome: undefined };
+  const o = { root: ".", related: [], files: [], exclude: [], agents: SOURCES, json: false, verbose: false, failOn: [], list: false, hint: true, noRepo: false, siblings: false, out: undefined, vscodeUserDirs: undefined, claudeHome: undefined };
   let rootSet = false;
   const value = (i, flag) => {
     if (i + 1 >= argv.length || argv[i + 1].startsWith("--")) usage(`${flag} needs a value`);
@@ -50,6 +50,8 @@ function parseArgs(argv) {
       case "--list": o.list = true; break;
       case "--no-hint": o.hint = false; break;
       case "--no-repo": o.noRepo = true; break;
+      case "--cross-check": o.siblings = true; break;
+      // Off by default since 1.2.0; still accepted so existing scripts keep working.
       case "--no-siblings": o.siblings = false; break;
       case "--out": o.out = value(i, a); i++; break;
       case "--no-out": o.out = null; break;

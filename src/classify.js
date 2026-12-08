@@ -25,6 +25,20 @@ const UNKNOWN = { status: "unknown" };
 const EXTERNAL = { status: "external" };
 const resolved = (r) => ({ status: "resolved", repo: r?.name });
 const missing = (r) => ({ status: "missing", repo: r?.name });
+// `yarn tsc` / `pnpm jest` run a dependency's binary, not a script; bins whose name differs from their package.
+const BIN_PACKAGE = {
+  tsc: "typescript", "ts-node": "ts-node", babel: "@babel/cli", playwright: "@playwright/test", "sequelize": "sequelize-cli",
+  nx: "nx", turbo: "turbo", lerna: "lerna", tsup: "tsup", knex: "knex", typeorm: "typeorm", drizzle: "drizzle-kit",
+};
+const hasPackage = (repos, name) => repos.some((r) => r.packages?.has(name) || r.packages?.has(BIN_PACKAGE[name]));
+// "Y.js", "Node.js": a library or runtime named like a file. Matches `yjs`, `node` and similar dependency names.
+const libName = (s) => s.toLowerCase().replace(/\.js$/, "").replace(/js$/, "").replace(/[^a-z0-9]/g, "");
+const RUNTIMES = new Set(["node", "deno", "bun"]);
+function namesLibrary(s, repos) {
+  if (!/^[\w.-]+\.js$/i.test(s)) return false;
+  const n = libName(s);
+  return RUNTIMES.has(n) || /^[A-Z]/.test(s) || repos.some((r) => [...(r.packages ?? [])].some((p) => libName(p.split("/").pop()) === n));
+}
 
 function resolvePath(p, repos) {
   if (!repos.length || /[<>*{}$]|\.\.\./.test(p)) return UNKNOWN;
@@ -42,10 +56,11 @@ function resolvePath(p, repos) {
   }
   for (const r of repos) if (r.files.has(s) || r.dirs.has(s)) return resolved(r);
   
-  for (const r of repos) if (fs.existsSync(path.join(r.root, s))) return resolved(r);
+  for (const r of repos) if (r.root && fs.existsSync(path.join(r.root, s))) return resolved(r);
   if (segs.length === 1) {
     for (const r of repos) if (r.basenames.has(s)) return resolved(r);
     for (const r of repos) if (r.code.includes(s)) return resolved(r);
+    if (namesLibrary(s, repos)) return UNKNOWN;
     return EXT_RE.test(s) ? missing() : UNKNOWN;
   }
   const tail = `/${s}`;
@@ -62,7 +77,7 @@ function resolvePath(p, repos) {
 function hasDir(r, name) {
   if (r.dirs.has(name)) return true;
   for (const d of r.dirs) if (d.endsWith(`/${name}`)) return true;
-  
+  if (!r.root) return false;
   const p = path.join(r.root, name);
   try { return fs.statSync(p).isDirectory() && !fs.existsSync(path.join(p, "mem-audit.json")); } catch { return false; }
 }
@@ -77,7 +92,7 @@ function routePrefix(route) {
   return stat.length >= 2 ? `/${stat.join("/")}` : null;
 }
 
-export function makeResolver(repos) {
+export function makeResolver(repos, { localFs = true } = {}) {
   const cache = new Map();
   const home = os.homedir();
   const run = (a) => {
@@ -86,18 +101,21 @@ export function makeResolver(repos) {
       case "local-path": {
         if (/[<>*{}$]|\.\.\./.test(a.value)) return { ...UNKNOWN, local: true };
         const p = a.value === "~" || a.value.startsWith("~/") ? path.join(home, a.value.slice(2)) : a.value;
-        const owner = repos.find((r) => p === r.root || p.startsWith(r.root + path.sep));
+        const owner = repos.find((r) => r.root && (p === r.root || p.startsWith(r.root + path.sep)));
         if (owner) return p === owner.root ? resolved(owner) : resolvePath(path.relative(owner.root, p).split(path.sep).join("/"), [owner]);
+        // A server auditing someone else's notes must not answer from its own disk.
+        if (!localFs) return { ...UNKNOWN, local: true };
         return { status: fs.existsSync(p) ? "resolved" : "missing", local: true };
       }
       case "script":
         if (!repos.length) return UNKNOWN;
         for (const r of repos) if (r.scripts.has(a.value)) return resolved(r);
+        if (hasPackage(repos, a.value)) return resolved(repos.find((r) => r.packages?.size));
         return repos.some((r) => r.hasPackageJson) ? missing() : UNKNOWN;
       case "symbol":
         if (!repos.length) return UNKNOWN;
         for (const r of repos) if (hasWord(r.code, a.value)) return resolved(r);
-        return missing();
+        return repos.some((r) => r.partial) ? UNKNOWN : missing();
       case "identifier":
         for (const r of repos) if (hasWord(r.code, a.value)) return resolved(r);
         return UNKNOWN;
@@ -181,10 +199,11 @@ function decide(e, hasRepo) {
 /**
  * @param {Array} entries parsed entries; each must carry label + scope of its file
  * @param {Array} repos   indexRepo() results (target first); [] = memory-only checks
- * @param {{siblings?: () => Array}} opts siblings: lazy indexRepo() results for repos next to the target
+ * @param {{siblings?: () => Array, localFs?: boolean}} opts siblings: lazy indexRepo() results for repos next to the target;
+ *   localFs: false stops local paths being checked against this machine's disk
  */
-export function auditEntries(entries, repos, { siblings } = {}) {
-  const resolve = makeResolver(repos);
+export function auditEntries(entries, repos, { siblings, localFs = true } = {}) {
+  const resolve = makeResolver(repos, { localFs });
   const here = repos.map((r) => r.name).join(", ");
   const gitSeen = new Map();
   const inGit = (a) => {
@@ -195,7 +214,7 @@ export function auditEntries(entries, repos, { siblings } = {}) {
   let nearby = null;
   const foundIn = (a) => {
     if (!siblings) return [];
-    nearby ??= siblings().map((r) => ({ name: r.name, resolve: makeResolver([r]) }));
+    nearby ??= siblings().map((r) => ({ name: r.name, resolve: makeResolver([r], { localFs }) }));
     return nearby.filter((s) => s.resolve(a).status === "resolved").map((s) => s.name);
   };
   const sectionLocal = new Map();
@@ -250,7 +269,7 @@ export function auditEntries(entries, repos, { siblings } = {}) {
     e.uses = [];
     candidates.forEach((a, i) => {
       if (!hits[i].length) {
-        if (a.status === "missing") addFinding(e, { type: "stale", message: staleMessage(a, here) });
+        if (a.status === "missing") addFinding(e, { type: "stale", message: staleMessage(a, here), code: true });
         return;
       }
       const where = common.length ? common : hits[i];

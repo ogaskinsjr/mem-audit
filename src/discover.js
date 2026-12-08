@@ -83,6 +83,28 @@ function committedFiles(root, tracked, add) {
 }
 
 /**
+ * Which kind of memory a path is, from the path alone (for hooks that see a write before it lands).
+ * @param {string} filePath absolute, repo-relative, or a memory-tool path like /memories/repo/x.md
+ * @returns {{source: string, scope: string, committed: boolean} | null} null = not a memory file
+ */
+export function memoryPathScope(filePath) {
+  const p = String(filePath ?? "").replace(/\\/g, "/");
+  const hit = (source, scope, committed = false) => ({ source, scope, committed });
+  if (/(^|\/)memories\/session\//.test(p)) return hit("copilot", "session");
+  if (/(^|\/)memories\/repo\/.+\.md$/i.test(p)) return hit("copilot", "repo");
+  if (/^\/memories\/[^/]+\.md$/i.test(p) || /memory-tool\/memories\/[^/]+\.md$/i.test(p)) return hit("copilot", "user");
+  if (/\/\.claude\/projects\/[^/]+\/memory\/.+\.md$/i.test(p)) return hit("claude", "auto-memory");
+  if (/(^|\/)\.claude\/CLAUDE\.md$/.test(p)) return hit("claude", "user");
+  if (/(^|\/)CLAUDE\.local\.md$/.test(p)) return hit("claude", "local");
+  if (/(^|\/)CLAUDE\.md$/.test(p)) return hit("claude", "project", true);
+  if (/(^|\/)(AGENTS|GEMINI)\.md$/.test(p) || /(^|\/)\.github\/copilot-instructions\.md$/.test(p) || /(^|\/)\.cursorrules$/.test(p)
+    || /(^|\/)\.github\/instructions\/.+\.instructions\.md$/.test(p) || /(^|\/)\.cursor\/rules\/.+\.mdc?$/.test(p)) {
+    return hit("committed", "committed", true);
+  }
+  return null;
+}
+
+/**
  * @returns {Array<{path:string, source:string, scope:string, label:string}>} sorted by label
  */
 export function discover(root, { agents = SOURCES, files = [], exclude = [], tracked = [], vscodeUserDirs, claudeHome } = {}) {

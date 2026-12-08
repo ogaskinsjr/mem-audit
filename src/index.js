@@ -6,9 +6,18 @@ import path from "node:path";
 import { auditEntries } from "./classify.js";
 import { discover, SOURCES } from "./discover.js";
 import { parseMarkdown } from "./parse.js";
-import { indexRepo, listFiles } from "./repo.js";
+import { indexFiles, indexRepo, listFiles } from "./repo.js";
+import { routeEntry, SHAREABLE } from "./route.js";
+import { compareWithReference } from "./reference.js";
 
 export { SOURCES };
+export { REFERENCE_VERDICTS } from "./reference.js";
+export { memoryPathScope } from "./discover.js";
+export { extractAnchors } from "./anchors.js";
+export { maskSecrets } from "./secrets.js";
+export { indexFiles };
+export { DESTINATIONS, routeEntry, SHAREABLE } from "./route.js";
+export { VERDICTS } from "./classify.js";
 export const NOT_AGENT_MEMORY = new Set(["repo-fact", "history", "duplicate"]);
 
 // Git repos next to the audited one, indexed only the first time an anchor is missing.
@@ -40,7 +49,7 @@ export function summarize(entries) {
     counts[e.verdict] = (counts[e.verdict] ?? 0) + 1;
     if (e.findings.some((f) => f.type === "restates")) restates++;
     if (e.findings.some((f) => f.type === "still-present")) stillPresent++;
-    if (["redact", "contradiction", "stale", "superseded", "conflict"].includes(e.verdict)) problems++;
+    if (["redact", "contradiction", "stale", "superseded", "conflict", "hosted-conflict"].includes(e.verdict)) problems++;
     // Committed instruction files are already shared; "belongs elsewhere" only applies to private memory.
     if (e.scope !== "committed") {
       privateTotal++;
@@ -64,7 +73,7 @@ function repoState(root) {
   return { commit, dirty: git("status", "--porcelain") !== "" };
 }
 
-export function runAudit({ root = ".", related = [], noRepo = false, siblings = true, agents = SOURCES, files = [], exclude = [], ignore = [], vscodeUserDirs, claudeHome } = {}) {
+export function runAudit({ root = ".", related = [], noRepo = false, siblings = false, agents = SOURCES, files = [], exclude = [], ignore = [], vscodeUserDirs, claudeHome } = {}) {
   const rootAbs = fs.realpathSync(path.resolve(root));
   const repos = noRepo ? [] : [indexRepo(rootAbs, ignore), ...related.map((r) => indexRepo(r, ignore))];
   const tracked = repos[0] ? [...repos[0].files] : listFiles(rootAbs);
@@ -88,4 +97,45 @@ export function runAudit({ root = ".", related = [], noRepo = false, siblings = 
     entries,
     summary: summarize(entries),
   };
+}
+
+/**
+ * Audits memory text handed over by a caller (an agent, a hook, a server) instead of files found on disk.
+ * @param {Array<{text: string, label?: string, scope?: string, source?: string}>} notes scope defaults to "repo"
+ * @param {{roots?: string[], repos?: Array, siblings?: boolean, ignore?: string[], localFs?: boolean, reference?: Array<{text: string, label?: string, kind?: string, id?: string}>}} opts
+ *   roots: repo checkouts to check against, target first; repos: indexFiles() results for repos with no checkout;
+ *   localFs: false never checks local paths against this machine (use it on a server);
+ *   reference: what DocuSOR already holds for the repo, kind "verified" (default) or "pending". A note that
+ *   restates it is `hosted` or `pending`; one that disagrees with verified context is `hosted-conflict`.
+ */
+export function auditNotes(notes, { roots = [], repos: prebuilt = [], siblings = false, ignore = [], localFs = true, reference = [] } = {}) {
+  const repos = [...roots.map((r) => indexRepo(fs.realpathSync(path.resolve(r)), ignore)), ...prebuilt];
+  const entries = [];
+  notes.forEach((n, i) => {
+    const label = n.label ?? `note:${i + 1}`;
+    for (const e of parseMarkdown(String(n.text ?? ""), label)) {
+      entries.push({ ...e, label, source: n.source ?? "note", scope: n.scope ?? "repo", note: i });
+    }
+  });
+  const own = [...entries];
+  const refs = [];
+  reference.forEach((r, i) => {
+    const label = r.label ?? `reference:${i + 1}`;
+    for (const e of parseMarkdown(String(r.text ?? ""), label)) {
+      refs.push({ ...e, label, source: "reference", scope: "repo", reference: r.kind === "pending" ? "pending" : "verified", refId: r.id ?? label });
+    }
+  });
+  const skip = new Set(repos.map((r) => r.root).filter(Boolean));
+  auditEntries([...entries, ...refs], repos, { localFs, siblings: siblings && repos[0]?.root ? nearbyRepos(repos[0].root, skip, ignore) : undefined });
+  compareWithReference(own, refs);
+  return {
+    repos: repos.map((r) => r.name),
+    entries: own.filter((e) => e.verdict !== "heading").map((e) => ({ ...e, ...routeEntry(e) })),
+    summary: summarize(own),
+  };
+}
+
+/** The entries that may leave the machine; secrets, local and history notes stay. */
+export function shareable(entries) {
+  return entries.filter((e) => SHAREABLE.has(e.destination ?? routeEntry(e).destination));
 }

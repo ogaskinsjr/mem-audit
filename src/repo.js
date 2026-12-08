@@ -76,12 +76,34 @@ export function indexRepo(rootArg, ignore = []) {
   // A previous audit quotes memory verbatim; indexing it would make every anchor "resolve".
   const skip = ignore.map((p) => path.relative(root, path.resolve(p)).split(path.sep).join("/"));
   const skipped = (f) => skip.some((s) => f === s || f.startsWith(`${s}/`)) || path.posix.basename(f) === "mem-audit.json";
-  const fileList = listFiles(root).filter((f) => !skipped(f));
+  const read = (f) => {
+    try {
+      const st = fs.statSync(path.join(root, f));
+      if (!st.isFile() || st.size > MAX_BYTES) return null;
+      return fs.readFileSync(path.join(root, f));
+    } catch { return null; }
+  };
+  return buildIndex(name, root, listFiles(root).filter((f) => !skipped(f)), read, false);
+}
+
+/**
+ * Index a repo the caller can't check out: every path, plus the text of whichever files it fetched.
+ * Code that wasn't fetched can't prove a symbol missing, so the index is marked partial.
+ * @param {{name: string, paths: string[], contents?: Record<string, string>}} repo
+ */
+export function indexFiles({ name, paths, contents = {} }) {
+  const fileList = [...new Set(paths)].filter((f) => !f.split("/").some((seg) => SKIP_DIRS.has(seg))).sort();
+  const read = (f) => (typeof contents[f] === "string" && contents[f].length <= MAX_BYTES ? Buffer.from(contents[f], "utf8") : null);
+  return buildIndex(name, null, fileList, read, true);
+}
+
+function buildIndex(name, root, fileList, read, partial) {
   const files = new Set(fileList);
   const dirs = new Set();
   const topDirs = new Set();
   const basenames = new Set();
   const scripts = new Set();
+  const packages = new Set();
   const versions = new Map();
   const envDefaults = new Map();
   const code = [];
@@ -98,13 +120,8 @@ export function indexRepo(rootArg, ignore = []) {
     basenames.add(base);
     if (LOCKFILES.has(base)) continue;
 
-    let buf;
-    try {
-      const st = fs.statSync(path.join(root, f));
-      if (!st.isFile() || st.size > MAX_BYTES) continue;
-      buf = fs.readFileSync(path.join(root, f));
-    } catch { continue; }
-    if (buf.subarray(0, 8000).includes(0)) continue;
+    const buf = read(f);
+    if (!buf || buf.subarray(0, 8000).includes(0)) continue;
     const text = buf.toString("utf8");
 
     all.push(text);
@@ -133,19 +150,23 @@ export function indexRepo(rootArg, ignore = []) {
       try {
         const pkg = JSON.parse(text);
         for (const s of Object.keys(pkg.scripts ?? {})) scripts.add(s);
+        for (const k of ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"]) {
+          for (const d of Object.keys(pkg[k] ?? {})) packages.add(d.toLowerCase());
+        }
         if (pkg.name && pkg.version) versions.set(String(pkg.name).toLowerCase(), String(pkg.version));
       } catch { /* malformed package.json */ }
     }
     if (!isDoc) collectEnvDefaults(text, f, envDefaults, name);
   }
 
-  return { name, root, files, dirs, topDirs, basenames, scripts, versions, envDefaults, hasPackageJson, code: code.join(SEP), all: all.join(SEP), codeFiles, assignments };
+  return { name, root, partial, files, dirs, topDirs, basenames, scripts, packages, versions, envDefaults, hasPackageJson, code: code.join(SEP), all: all.join(SEP), codeFiles, assignments };
 }
 
 const WORD_CHAR = /[A-Za-z0-9_$]/;
 
 // Last commit in any branch that touched this path (or added/removed this text); null when git has no record.
 export function gitHistory(root, a) {
+  if (!root) return null;
   const args = a.kind === "path" || a.kind === "local-path"
     ? ["log", "--all", "-n1", "--format=%h", "--", `:(glob)**/${a.value.replace(/^\.\//, "")}`]
     : ["log", "--all", "-n1", "--format=%h", `-S${a.value}`];

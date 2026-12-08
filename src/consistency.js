@@ -10,6 +10,8 @@ const CLAUSE_BREAK = /[,;—–]/;
 // "NOT SSR — renderToString would crash", "x.yml — not in repo tree": the entry itself says it's absent.
 const ABSENT_RE = /\b(?:not|never|don'?t|doesn'?t|isn'?t|aren'?t|won'?t|can'?t|cannot|avoid(?:s|ed)?|phantom|non-?existent|would (?:crash|break|fail))\b/i;
 const ABSENT_WINDOW = 3;
+// "never edit X", "do not touch X": a rule about X assumes X is there, so it doesn't say X is absent.
+const PRESUMES_RE = /\b(?:not|never|don'?t|won'?t|can'?t|cannot|avoid(?:s|ed)?)\s+(?:edit|hand-edit|modify|touch|change|rename|move|delete|remove|overwrite|reformat|refactor|revert)(?:s|d|ed|ing)?\b/gi;
 // Words that say a thing is gone for good; deprecated or renamed things are often still in the code.
 const GONE_RE = /\b(?:removed|deleted|dropped|gone|ripped out|killed|no longer (?:exists?|used|needed|present))\b/gi;
 // Between "removed" and a name these don't count as words...
@@ -93,7 +95,7 @@ export function absentAnchors(text) {
       const i = sentence.indexOf(a.value);
       if (i === -1) continue;
       const near = [...words(sentence.slice(0, i)).slice(-ABSENT_WINDOW), ...words(sentence.slice(i + a.value.length)).slice(0, ABSENT_WINDOW)];
-      if (ABSENT_RE.test(near.join(" "))) out.push(a);
+      if (ABSENT_RE.test(near.join(" ").replace(PRESUMES_RE, " "))) out.push(a);
     }
   }
   return out;
@@ -457,7 +459,7 @@ function checkFacts(entries, repos) {
       : ev.version
         ? `${i.f.subject} is ${i.f.value} here, but its package.json says ${ev.value} (${ev.at})`
         : `${factLabel(i.f)} is \`${i.f.value}\` here, but the code sets \`${ev.value}\` at ${ev.at}`;
-    addFinding(i.e, { type: "contradiction", message });
+    addFinding(i.e, { type: "contradiction", message, code: true });
   };
   const absent = (i) => addFinding(i.e, { type: "stale", message: `no \`${i.f.value}\` for ${factLabel(i.f)} is set in ${here}` });
 
@@ -491,7 +493,7 @@ function checkFacts(entries, repos) {
           const message = winner
             ? `${factLabel(i.f)} is \`${i.f.value}\` here, but the code sets \`${winner.f.value}\` at ${winner.ev.at}`
             : `${factLabel(i.f)} is \`${i.f.value}\` here and \`${list.find((o) => o.f.norm !== i.f.norm).f.value}\` at ${where(list.find((o) => o.f.norm !== i.f.norm).e)}; neither value is set in ${here}`;
-          rule(i, () => addFinding(i.e, { type: "contradiction", message }));
+          rule(i, () => addFinding(i.e, { type: "contradiction", message, ...(winner ? { code: true } : {}) }));
         }
         continue;
       }
@@ -638,6 +640,7 @@ function checkOnlyClaims(entries, repos) {
       const shown = `${files.slice(0, 4).join(", ")}${files.length > 4 ? ` and ${files.length - 4} more` : ""}`;
       addFinding(e, {
         type: "contradiction",
+        code: true,
         message: named.length
           ? `\`${envs[0].value}\` is said to be used only in ${named.join(", ")}, but it is also used in ${shown}`
           : `\`${envs[0].value}\` is said to have only one use, but ${files.length} code files use it: ${shown}`,

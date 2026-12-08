@@ -46,6 +46,9 @@ npx mem-audit
 # memory that talks about sibling repos? index them too
 npx mem-audit . --related ../api ../shared-lib
 
+# or search every git repo next to this one for names it lacks
+npx mem-audit --cross-check
+
 # fail a CI job when memory is wrong
 npx mem-audit --fail-on stale,contradiction,redact
 ```
@@ -114,7 +117,7 @@ Audit files: mem-audit/ (summary.json, full mem-audit.json, one file per verdict
 | `NAME=value` settings | memory says Docker sets `CHROME_PATH=/usr/bin/chromium`; the reason shows the line that sets it ("checked: … matches Dockerfile:11") |
 | Things a note calls gone that the code still has | memory lists `OLD_API_URL` under "removed", `vite.config.ts:32` still reads it. Listed as `still-present`, never counted as a problem |
 | Package versions that differ from `package.json` | memory says `2.1.0`, package is `2.4.0` |
-| Notes about a repo next to this one | `graph.ts` isn't here but is in `../api`. Env vars, snake_case names and paths that point outside this repo (`../api/src/x.ts`) are looked up there too |
+| Notes about a repo next to this one (with `--cross-check`) | `graph.ts` isn't here but is in `../api`. Env vars, snake_case names and paths that point outside this repo (`../api/src/x.ts`) are looked up there too |
 | Credentials pasted into memory | Stripe, GitHub, AWS and Slack tokens, JWTs, private keys, passwords in URLs |
 
 ### Memory vs itself
@@ -142,7 +145,7 @@ Every memory entry gets exactly one verdict, and each verdict with entries gets 
 | `stale` | Points at a file, script, symbol or value that isn't in the repo | Delete or update it | Yes |
 | `superseded` | Replaced, removed, settled or taken back by a later entry | Delete it, or update it to match the later entry | Yes |
 | `conflict` | Disagrees with another entry; nothing settles which is right | Decide which is right, delete the other | Yes |
-| `misplaced` | About a repo next to this one, not this one | Move it to that repo's memory (the finding names it; when several repos share the name, the one that defines it) | No |
+| `misplaced` | About a repo next to this one, not this one (only with `--cross-check`) | Move it to that repo's memory (the finding names it; when several repos share the name, the one that defines it) | No |
 | `narrowed` | Replaced only for some cases by a later, scoped entry | Keep it; note the scope it no longer covers | No |
 | `duplicate` | Repeated elsewhere in memory | Keep one copy | No |
 | `repo-fact` | Names things the repo has, so the repo is the better source. The statement itself isn't verified | Optional: delete and read the repo instead; if kept, don't treat it as verified | No |
@@ -167,7 +170,7 @@ flowchart LR
 1. **Discover**: finds each agent's memory for the repository (see [Supported agents](#supported-agents)).
 2. **Parse**: splits markdown into entries: list items, paragraphs, table rows, code blocks and headings, each with its file, line and section.
 3. **Index**: reads the repo with `git ls-files` (tracked and untracked, honoring `.gitignore`), or a directory walk outside git. Docs and migration history are excluded when asking *"is this still in the code?"*, so a stale mention in an old README can't keep a deleted symbol alive.
-4. **Resolve and compare**: each anchor resolves to `resolved`, `missing`, `elsewhere` (found in a repo next to this one), `external` or `unknown`. A path is only called stale when its top-level directory exists, so another project's paths aren't reported as wrong. Values are looked up where the code sets them.
+4. **Resolve and compare**: each anchor resolves to `resolved`, `missing`, `elsewhere` (found in a repo next to this one, with `--cross-check`), `external` or `unknown`. A path is only called stale when its top-level directory exists, so another project's paths aren't reported as wrong. Values are looked up where the code sets them.
 5. **Report**: a grouped text report on stdout and the [output folder](#output-folder).
 
 ## Supported agents
@@ -193,7 +196,7 @@ mem-audit [root] [options]
 | `--agent <list>` | Memory sources: `copilot`, `claude`, `committed` (default: all) |
 | `--file <path>` | Also audit this markdown file (repeatable) |
 | `--related <dir...>` | Also index sibling repos that memory refers to |
-| `--no-siblings` | Don't search repos next to root for what memory names |
+| `--cross-check` | Also search git repos next to root for what memory names (off by default) |
 | `--exclude <text>` | Skip memory files whose path or label contains `<text>` (repeatable) |
 | `--no-repo` | Skip repo checks; only check memory against itself |
 | `--json` | Print the full JSON audit instead of the text report |
@@ -386,7 +389,7 @@ No. It means the note names things the repo has (files, symbols, env vars), so t
 <details>
 <summary><b>My memory mentions other repositories. Will those be marked stale?</b></summary>
 
-No. When a name isn't in the audited repo but is in a git repo next to it, mem-audit compares how specific the names are: a name found in fewer repos says more about what the note is about. If the other repo's names are more specific than anything the note names in this repo, the entry is `misplaced` and the finding names that repo. Otherwise the note is about this repo and just uses the other repo's names; its reason says so (e.g. "names `src/seo.ts`, which the repo has; it also uses `pageTitleEquals` from docusor-cli"). A directory this repo has, written with its slash (`sample-api/`), counts as one of this repo's names. Pass `--related ../other-repo` to treat that repo as part of the audit instead, or `--no-siblings` to skip the search (then the entry is `stale`).
+By default, yes: mem-audit reads nothing outside the audited repo, so a name that's only in another repo is `stale`. Pass `--related ../other-repo` to treat that repo as part of the audit, or `--cross-check` to search every git repo next to the audited one. With `--cross-check`, mem-audit compares how specific the names are: a name found in fewer repos says more about what the note is about. If the other repo's names are more specific than anything the note names in this repo, the entry is `misplaced` and the finding names that repo. Otherwise the note is about this repo and just uses the other repo's names; its reason says so (e.g. "names `src/seo.ts`, which the repo has; it also uses `pageTitleEquals` from docusor-api"). A directory this repo has, written with its slash (`sample-api/`), counts as one of this repo's names.
 </details>
 
 <details>
