@@ -2,7 +2,7 @@
 
 All notable changes to mem-audit are listed here. Versions follow [Semantic Versioning](https://semver.org).
 
-## [1.2.0] - Unreleased
+## [1.2.0]
 
 ### Changed
 
@@ -27,7 +27,7 @@ All notable changes to mem-audit are listed here. Versions follow [Semantic Vers
 
 - A rule about a path that doesn't exist ("never edit src/legacy/handler.ts", "do not modify X") is `stale`. It used to be read as the note saying the path is absent and went to `review`.
 
-## [1.1.0] - Unreleased
+## [1.1.0]
 
 ### Changed
 
